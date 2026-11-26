@@ -23,7 +23,7 @@ class MainWindow:
         
         self.root = tk.Tk()
         self.root.title("Расчет молниеопасных зон")
-        self.root.geometry("500x600")
+        self.root.geometry("700x600")
         
         self._setup_ui()
         self._setup_worker()

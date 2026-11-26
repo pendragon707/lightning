@@ -139,31 +139,54 @@ def plot_mesh_with_projections(mesh, shape = None, views=("front", "side", "top"
             edges_3d = extract_edge_points(shape)
     
     # Create subplots
-    fig, axes = plt.subplots(1, 4, figsize=(18, 6))
+    fig, axes = plt.subplots(1, 4, figsize=(24, 8), dpi=300)
     view_map = {"front": 0, "side": 1, "top": 2, "bottom": 3}
     
     for view in views:
         ax = axes[view_map[view]]
+        fig_separate, ax_separate = plt.subplots(figsize=(12, 12), dpi=300)
         
         # 1. Plot shape contours
         if shape:
             contours_2d = project_to_2d(edges_3d, view)
             for x, y in contours_2d:
-                ax.plot(x, y, 'k-', linewidth=1.5, alpha=0.7, label='Shape Contour')
+                ax.plot(x, y, 'k-', linewidth=0.5, alpha=0.5, label='Shape Contour')
+                ax_separate.plot(x, y, 'k-', linewidth=0.5, alpha=0.5, label='Shape Contour')
             
         # 2. Convert and plot mesh
         mesh_x, mesh_y, x_label, y_label = convert_polydata_to_matplotlib(mesh, view)
         
         # Plot mesh points as scatter
         ax.scatter(mesh_x, mesh_y, c='red', s=1, alpha=0.3, label='Mesh Points')
-        
-        # Format plot
         ax.set_title(f"{view.capitalize()} View")
         ax.set_aspect('equal')
         ax.axis('off')
 
+        ax_separate.scatter(mesh_x, mesh_y, c='red', s=5, alpha=0.5, label='Mesh Points')
+        ax_separate.set_title(f"{view.capitalize()} View")
+        ax_separate.set_aspect('equal')
+        ax_separate.axis('off')
+
+        image_path = out_dir / f"projections_{view}.png"
+        fig_separate.savefig(image_path, dpi=300, bbox_inches='tight')
+
+        image_path = out_dir / f"projections_{view}.pdf"
+        fig_separate.savefig(image_path, format='pdf', bbox_inches='tight')
+
+        image_path = out_dir / "projections.svg"
+        fig_separate.savefig(image_path, format='svg', bbox_inches='tight')
+        
+        plt.tight_layout()
+        plt.close()        
+
     image_path = out_dir / "projections.png"
-    fig.savefig(image_path)
+    fig.savefig(image_path, dpi=300, bbox_inches='tight')
+
+    image_path = out_dir / "projections.pdf"
+    fig.savefig(image_path, format='pdf', bbox_inches='tight')    
+
+    image_path = out_dir / "projections.svg"
+    fig.savefig(image_path, format='svg', bbox_inches='tight')    
 
     plt.tight_layout()
     plt.show()

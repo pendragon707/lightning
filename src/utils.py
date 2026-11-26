@@ -39,6 +39,7 @@ def rotate_step_shape(shape, angles, rotation_order, center_point=None):
         
         # Translation to origin
         to_origin = gp_Trsf()
+        # to_origin.SetTranslation(gp_Vec(-center.X(), -center.Y(), -center.Z()))
         to_origin.SetTranslation(gp_Vec(-center.X(), -center.Y(), -center.Z()))
         
         # Rotation

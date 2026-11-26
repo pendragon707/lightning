@@ -39,7 +39,7 @@ class AppConfig:
     
     # Window settings
     window_title: str = "Расчет молниеопасных зон"
-    window_geometry: str = "500x600"
+    window_geometry: str = "700x600"
     
     def __post_init__(self):
         if self.mask_outdir is None:

@@ -86,9 +86,9 @@ class PlotsTabConfig(TabConfig):
 
     def get_params(self):
         """Get parameters for task execution"""
-        return {
+        params = {
             'obj': self.plots_obj_path.get(),
-            'stp': self.plots_stp_path.get(),
+            # 'stp': self.plots_stp_path.get(),
             'mask': self.mask_path.get(),
             'rotate_x': self.plots_rotate_x.get(),
             'rotate_y': self.plots_rotate_y.get(),
@@ -96,7 +96,16 @@ class PlotsTabConfig(TabConfig):
             'rotation_order': self.plots_rotation_order.get(),
             'outdir': self.plots_outdir.get()
         }
-    
+
+        stp_path = self.plots_stp_path.get()
+        if stp_path and Path(stp_path).exists():
+            params['stp'] = stp_path
+        else:
+            print("STP файл не найден или не указан")
+            # params['stp'] = None
+
+        return params    
+
     def update_config(self, config):
         """Update config with current values"""
         config.plots_obj_path = self.plots_obj_path.get()
