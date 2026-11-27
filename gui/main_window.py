@@ -23,7 +23,7 @@ class MainWindow:
         
         self.root = tk.Tk()
         self.root.title("Расчет молниеопасных зон")
-        self.root.geometry("500x600")
+        self.root.geometry("700x600")
         
         self._setup_ui()
         self._setup_worker()
@@ -161,7 +161,7 @@ class MainWindow:
             'millimetre': 1000,
             'inches': 39.37
         }
-        return value * conversion_factors.get(unit, 1000)
+        return value * conversion_factors.get(unit, 1000) 
     
     def show_task(self):
         self._start_task("show")

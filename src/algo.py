@@ -219,247 +219,389 @@ def find_accessible_surface(mesh_path, sphere_radius, rotation_angles=None, rota
 
 # -------------------------- open3d ------------------------------------
 
-def process_chunk_open3d(args):
+
+import numpy as np
+import open3d as o3d
+import pyvista as pv
+
+def find_accessible_surface_open3d(
+    mesh_path,
+    sphere_radius,
+    rotation_angles=None,
+    rotation_order="XYZ",
+    epsilon=0.01
+):
     """
-    Process chunk using vectorized operations for better performance.
+    Find accessible surface fragments using distances
+    from candidate sphere centers to the triangular mesh.
+
+    sphere_radius and epsilon must use the same units
+    as the OBJ model.
     """
-    vertices_chunk, normals_chunk, tree, sphere_radius, tol = args
-    
-    # Vectorized center calculation
-    centers_chunk = vertices_chunk + normals_chunk * sphere_radius
-    
-    # Query all centers at once (vectorized)
-    # Query k=2 for each center
-    dists, _ = tree.query(centers_chunk, k=2, workers=1)
-    
-    # Accessible if second nearest is beyond sphere radius
-    accessible_chunk = dists[:, 1] >= (sphere_radius * tol)
-    
-    return accessible_chunk, centers_chunk
+
+    # 1. Load mesh
+    mesh = o3d.io.read_triangle_mesh(mesh_path)
+
+    if mesh.is_empty():
+        raise ValueError("Failed to load mesh")
+
+    # 2. Basic cleaning
+    mesh.remove_duplicated_vertices()
+    mesh.remove_duplicated_triangles()
+    mesh.remove_degenerate_triangles()
+    mesh.remove_unreferenced_vertices()
+
+    # Do not automatically remove non-manifold edges:
+    # this can remove triangles and change the geometry.
+
+    # 3. Apply rotation
+    if rotation_angles is None:
+        rotation_angles = {'X': 0, 'Y': 0, 'Z': 0}
+
+    rotation_matrix = np.eye(3)
+
+    angles = {
+        axis: np.radians(rotation_angles.get(axis, 0))
+        for axis in ['X', 'Y', 'Z']
+    }
+
+    rotations = {
+        'X': lambda a: np.array([
+            [1, 0, 0],
+            [0, np.cos(a), -np.sin(a)],
+            [0, np.sin(a), np.cos(a)]
+        ]),
+        'Y': lambda a: np.array([
+            [np.cos(a), 0, np.sin(a)],
+            [0, 1, 0],
+            [-np.sin(a), 0, np.cos(a)]
+        ]),
+        'Z': lambda a: np.array([
+            [np.cos(a), -np.sin(a), 0],
+            [np.sin(a), np.cos(a), 0],
+            [0, 0, 1]
+        ])
+    }
+
+    for axis in rotation_order:
+        rotation_matrix = rotations[axis](angles[axis]) @ rotation_matrix
+
+    if not np.allclose(rotation_matrix, np.eye(3)):
+        mesh.rotate(rotation_matrix, center=(0, 0, 0))
+
+    # 4. Calculate triangle centers and normals
+#    mesh.compute_triangle_normals()
+    mesh.orient_triangles()
+    mesh.compute_triangle_normals()
+    mesh.compute_vertex_normals()    
+
+    vertices = np.asarray(mesh.vertices)
+    triangles = np.asarray(mesh.triangles)
+    normals = np.asarray(mesh.triangle_normals)
+
+    # triangle_vertices = vertices[triangles]
+    # contact_points = triangle_vertices.mean(axis=1)
+    # normal_lengths = np.linalg.norm(normals, axis=1)
+    # valid = normal_lengths > 1e-12
+    # normals[valid] /= normal_lengths[valid, None]
+    # centers = contact_points + normals * sphere_radius
+
+    all_samples = []
+
+    for triangle in triangles:
+
+        A, B, C = vertices[triangle]
+
+        samples = generate_adaptive_triangle_samples(
+            A, B, C, max_spacing=1
+        )
+
+        all_samples.append(samples)
+
+    contact_points = np.vstack(all_samples)
+
+
+    # 6. Build triangle-based spatial scene
+    tensor_mesh = o3d.t.geometry.TriangleMesh.from_legacy(mesh)
+
+    scene = o3d.t.geometry.RaycastingScene()
+    scene.add_triangles(tensor_mesh)
+
+    # 7. Calculate distances to the actual mesh surface
+    query_points = o3d.core.Tensor(
+        centers.astype(np.float32),
+        dtype=o3d.core.Dtype.Float32
+    )
+
+    distances = scene.compute_distance(query_points).numpy().reshape(-1)
+
+    # 8. Determine accessibility
+    accessible = (
+        valid &
+        (distances >= sphere_radius - epsilon)
+    )
+
+    print(f"Total triangles: {len(triangles)}")
+    print(f"Accessible triangles: {np.sum(accessible)}")
+
+    # 9. Convert to PyVista
+    mesh_pv = pv.PolyData(
+        vertices,
+        np.hstack([
+            np.full((len(triangles), 1), 3),
+            triangles
+        ]).ravel()
+    )
+
+    # Store accessibility as cell data (one value per triangle)
+    mesh_pv.cell_data['accessible'] = accessible.astype(np.uint8)  
+
+    return mesh_pv, centers
 
 def find_accessible_surface_open3d_parallel(mesh_path, sphere_radius, rotation_angles=None, rotation_order="XYZ", n_workers=None, tol=0.99):
-    """
-    Parallel version with vectorized chunk processing.
-    """
-    import time
-    
-    start_time = time.time()
-    
-    # 1. Load mesh with Open3D
-    mesh = o3d.io.read_triangle_mesh(mesh_path)
-    
-    # 2. Clean and process mesh
-    mesh.remove_duplicated_vertices()
-    mesh.remove_duplicated_triangles()
-    mesh.remove_non_manifold_edges()
-    
-    # 3. Apply rotations if specified
-    if rotation_angles is None:
-        rotation_angles = {'X': 0, 'Y': 0, 'Z': 0}
-    
-    # Create rotation matrix using Open3D
-    rotation_matrix = np.eye(3)
-    
-    # Convert angles to radians
-    angles_rad = {
-        'X': np.radians(rotation_angles.get('X', 0)),
-        'Y': np.radians(rotation_angles.get('Y', 0)),
-        'Z': np.radians(rotation_angles.get('Z', 0))
-    }
+    pass
 
-    # Apply rotations in specified order
-    for axis in rotation_order:
-        if axis == 'X':
-            R_x = np.array([
-                [1, 0, 0],
-                [0, np.cos(angles_rad['X']), -np.sin(angles_rad['X'])],
-                [0, np.sin(angles_rad['X']), np.cos(angles_rad['X'])]
-            ])
-            rotation_matrix = R_x @ rotation_matrix
-        elif axis == 'Y':
-            R_y = np.array([
-                [np.cos(angles_rad['Y']), 0, np.sin(angles_rad['Y'])],
-                [0, 1, 0],
-                [-np.sin(angles_rad['Y']), 0, np.cos(angles_rad['Y'])]
-            ])
-            rotation_matrix = R_y @ rotation_matrix
-        elif axis == 'Z':
-            R_z = np.array([
-                [np.cos(angles_rad['Z']), -np.sin(angles_rad['Z']), 0],
-                [np.sin(angles_rad['Z']), np.cos(angles_rad['Z']), 0],
-                [0, 0, 1]
-            ])
-            rotation_matrix = R_z @ rotation_matrix
+# def process_chunk_open3d(args):
+#     """
+#     Process chunk using vectorized operations for better performance.
+#     """
+#     vertices_chunk, normals_chunk, tree, sphere_radius, tol = args
     
-    # Apply rotation to mesh
-    if not np.allclose(rotation_matrix, np.eye(3)):
-        mesh.rotate(rotation_matrix, center=(0, 0, 0))
+#     # Vectorized center calculation
+#     centers_chunk = vertices_chunk + normals_chunk * sphere_radius
+    
+#     # Query all centers at once (vectorized)
+#     # Query k=2 for each center
+#     dists, _ = tree.query(centers_chunk, k=2, workers=1)
+    
+#     # Accessible if second nearest is beyond sphere radius
+#     accessible_chunk = dists[:, 1] >= (sphere_radius * tol)
+    
+#     return accessible_chunk, centers_chunk
 
-    # 3. Compute vertex normals
-    mesh.compute_vertex_normals()
+# def find_accessible_surface_open3d_parallel(mesh_path, sphere_radius, rotation_angles=None, rotation_order="XYZ", n_workers=None, tol=0.99):
+#     """
+#     Parallel version with vectorized chunk processing.
+#     """
+#     import time
     
-    vertices = np.asarray(mesh.vertices)
-    triangles = np.asarray(mesh.triangles)
-    normals = np.asarray(mesh.vertex_normals)
+#     start_time = time.time()
     
-    print(f"Loaded mesh with {len(vertices)} vertices")
+#     # 1. Load mesh with Open3D
+#     mesh = o3d.io.read_triangle_mesh(mesh_path)
     
-    # 4. Build KDTree for efficient queries
-    tree = cKDTree(vertices, balanced_tree=True, compact_nodes=True)
+#     # 2. Clean and process mesh
+#     mesh.remove_duplicated_vertices()
+#     mesh.remove_duplicated_triangles()
+#     mesh.remove_non_manifold_edges()
     
-    # 5. Prepare data for parallel processing
-    n_workers = n_workers or cpu_count()
-    n_workers = min(n_workers, len(vertices))  # Don't use more workers than vertices
+#     # 3. Apply rotations if specified
+#     if rotation_angles is None:
+#         rotation_angles = {'X': 0, 'Y': 0, 'Z': 0}
     
-    indices = np.arange(len(vertices))
-    chunks = np.array_split(indices, n_workers)
+#     # Create rotation matrix using Open3D
+#     rotation_matrix = np.eye(3)
     
-    print(f"Using {n_workers} workers, {len(chunks)} chunks")
-    
-    # Prepare arguments for each worker
-    args_list = []
-    for chunk in chunks:
-        args_list.append((
-            vertices[chunk],
-            normals[chunk],
-            tree,
-            sphere_radius,
-            tol
-        ))
-    
-    # 6. Process in parallel
-    from multiprocessing import get_context
-    # ctx = get_context('spawn')
-    if mp.get_start_method(allow_none=True) is None:
-        mp.set_start_method('spawn', force=True)    
-    
-    print("Starting parallel processing...")
-    # with ctx.Pool(n_workers) as pool:
-    with Pool(n_workers) as pool:
-        results = pool.map(process_chunk_open3d, args_list)
-    
-    # 7. Combine results
-    accessible_list = []
-    centers_list = []
-    for accessible_chunk, centers_chunk in results:
-        accessible_list.append(accessible_chunk)
-        centers_list.append(centers_chunk)
-    
-    accessible = np.concatenate(accessible_list)
-    centers = np.concatenate(centers_list)
-    
-    print(f"Processing completed in {time.time() - start_time:.2f} seconds")
-    print(f"Accessible vertices: {np.sum(accessible)} / {len(vertices)}")
-    
-    # 8. Convert to PyVista
-    mesh_pv = pv.PolyData()
-    mesh_pv.points = vertices
-    faces = np.hstack([np.full((len(triangles), 1), 3), triangles])
-    mesh_pv.faces = faces.flatten()
-    mesh_pv['accessible'] = accessible.astype(float)
-    
-    return mesh_pv, centers
+#     # Convert angles to radians
+#     angles_rad = {
+#         'X': np.radians(rotation_angles.get('X', 0)),
+#         'Y': np.radians(rotation_angles.get('Y', 0)),
+#         'Z': np.radians(rotation_angles.get('Z', 0))
+#     }
 
-@timeit
-def find_accessible_surface_open3d(mesh_path, sphere_radius, rotation_angles=None, rotation_order="XYZ", n_workers=None):
-    """
-    Finds accessible surface fragments using Open3D for better accuracy.
-    """
-    # 1. Load mesh with Open3D
-    mesh = o3d.io.read_triangle_mesh(mesh_path)
+#     # Apply rotations in specified order
+#     for axis in rotation_order:
+#         if axis == 'X':
+#             R_x = np.array([
+#                 [1, 0, 0],
+#                 [0, np.cos(angles_rad['X']), -np.sin(angles_rad['X'])],
+#                 [0, np.sin(angles_rad['X']), np.cos(angles_rad['X'])]
+#             ])
+#             rotation_matrix = R_x @ rotation_matrix
+#         elif axis == 'Y':
+#             R_y = np.array([
+#                 [np.cos(angles_rad['Y']), 0, np.sin(angles_rad['Y'])],
+#                 [0, 1, 0],
+#                 [-np.sin(angles_rad['Y']), 0, np.cos(angles_rad['Y'])]
+#             ])
+#             rotation_matrix = R_y @ rotation_matrix
+#         elif axis == 'Z':
+#             R_z = np.array([
+#                 [np.cos(angles_rad['Z']), -np.sin(angles_rad['Z']), 0],
+#                 [np.sin(angles_rad['Z']), np.cos(angles_rad['Z']), 0],
+#                 [0, 0, 1]
+#             ])
+#             rotation_matrix = R_z @ rotation_matrix
     
-    # 2. Clean and process mesh
-    mesh.remove_duplicated_vertices()
-    mesh.remove_duplicated_triangles()
-    mesh.remove_non_manifold_edges()
-    
-    # 3. Apply rotations if specified
-    if rotation_angles is None:
-        rotation_angles = {'X': 0, 'Y': 0, 'Z': 0}
-    
-    # Create rotation matrix using Open3D
-    rotation_matrix = np.eye(3)
-    
-    # Convert angles to radians
-    angles_rad = {
-        'X': np.radians(rotation_angles.get('X', 0)),
-        'Y': np.radians(rotation_angles.get('Y', 0)),
-        'Z': np.radians(rotation_angles.get('Z', 0))
-    }
+#     # Apply rotation to mesh
+#     if not np.allclose(rotation_matrix, np.eye(3)):
+#         mesh.rotate(rotation_matrix, center=(0, 0, 0))
 
-    # Apply rotations in specified order
-    for axis in rotation_order:
-        if axis == 'X':
-            R_x = np.array([
-                [1, 0, 0],
-                [0, np.cos(angles_rad['X']), -np.sin(angles_rad['X'])],
-                [0, np.sin(angles_rad['X']), np.cos(angles_rad['X'])]
-            ])
-            rotation_matrix = R_x @ rotation_matrix
-        elif axis == 'Y':
-            R_y = np.array([
-                [np.cos(angles_rad['Y']), 0, np.sin(angles_rad['Y'])],
-                [0, 1, 0],
-                [-np.sin(angles_rad['Y']), 0, np.cos(angles_rad['Y'])]
-            ])
-            rotation_matrix = R_y @ rotation_matrix
-        elif axis == 'Z':
-            R_z = np.array([
-                [np.cos(angles_rad['Z']), -np.sin(angles_rad['Z']), 0],
-                [np.sin(angles_rad['Z']), np.cos(angles_rad['Z']), 0],
-                [0, 0, 1]
-            ])
-            rotation_matrix = R_z @ rotation_matrix
+#     # 3. Compute vertex normals
+#     mesh.compute_vertex_normals()
     
-    # Apply rotation to mesh
-    if not np.allclose(rotation_matrix, np.eye(3)):
-        mesh.rotate(rotation_matrix, center=(0, 0, 0))
+#     vertices = np.asarray(mesh.vertices)
+#     triangles = np.asarray(mesh.triangles)
+#     normals = np.asarray(mesh.vertex_normals)
+    
+#     print(f"Loaded mesh with {len(vertices)} vertices")
+    
+#     # 4. Build KDTree for efficient queries
+#     tree = cKDTree(vertices, balanced_tree=True, compact_nodes=True)
+    
+#     # 5. Prepare data for parallel processing
+#     n_workers = n_workers or cpu_count()
+#     n_workers = min(n_workers, len(vertices))  # Don't use more workers than vertices
+    
+#     indices = np.arange(len(vertices))
+#     chunks = np.array_split(indices, n_workers)
+    
+#     print(f"Using {n_workers} workers, {len(chunks)} chunks")
+    
+#     # Prepare arguments for each worker
+#     args_list = []
+#     for chunk in chunks:
+#         args_list.append((
+#             vertices[chunk],
+#             normals[chunk],
+#             tree,
+#             sphere_radius,
+#             tol
+#         ))
+    
+#     # 6. Process in parallel
+#     from multiprocessing import get_context
+#     # ctx = get_context('spawn')
+#     if mp.get_start_method(allow_none=True) is None:
+#         mp.set_start_method('spawn', force=True)    
+    
+#     print("Starting parallel processing...")
+#     # with ctx.Pool(n_workers) as pool:
+#     with Pool(n_workers) as pool:
+#         results = pool.map(process_chunk_open3d, args_list)
+    
+#     # 7. Combine results
+#     accessible_list = []
+#     centers_list = []
+#     for accessible_chunk, centers_chunk in results:
+#         accessible_list.append(accessible_chunk)
+#         centers_list.append(centers_chunk)
+    
+#     accessible = np.concatenate(accessible_list)
+#     centers = np.concatenate(centers_list)
+    
+#     print(f"Processing completed in {time.time() - start_time:.2f} seconds")
+#     print(f"Accessible vertices: {np.sum(accessible)} / {len(vertices)}")
+    
+#     # 8. Convert to PyVista
+#     mesh_pv = pv.PolyData()
+#     mesh_pv.points = vertices
+#     faces = np.hstack([np.full((len(triangles), 1), 3), triangles])
+#     mesh_pv.faces = faces.flatten()
+#     mesh_pv['accessible'] = accessible.astype(float)
+    
+#     return mesh_pv, centers
 
-    # 3. Compute vertex normals
-    mesh.compute_vertex_normals()
+# @timeit
+# def find_accessible_surface_open3d(mesh_path, sphere_radius, rotation_angles=None, rotation_order="XYZ", n_workers=None):
+#     """
+#     Finds accessible surface fragments using Open3D for better accuracy.
+#     """
+#     # 1. Load mesh with Open3D
+#     mesh = o3d.io.read_triangle_mesh(mesh_path)
     
-    vertices = np.asarray(mesh.vertices)
-    triangles = np.asarray(mesh.triangles)
+#     # 2. Clean and process mesh
+#     mesh.remove_duplicated_vertices()
+#     mesh.remove_duplicated_triangles()
+#     mesh.remove_non_manifold_edges()
     
-    # 4. Build KDTree for efficient queries
-    pcd = o3d.geometry.PointCloud()
-    pcd.points = o3d.utility.Vector3dVector(vertices)
-    tree = o3d.geometry.KDTreeFlann(pcd)
+#     # 3. Apply rotations if specified
+#     if rotation_angles is None:
+#         rotation_angles = {'X': 0, 'Y': 0, 'Z': 0}
     
-    # 5. Check each vertex
-    accessible = np.zeros(len(vertices), dtype=bool)
-    centers = np.zeros_like(vertices)
+#     # Create rotation matrix using Open3D
+#     rotation_matrix = np.eye(3)
     
-    for i, vertex in enumerate(vertices):
-        # Get normal at this vertex
-        normal = np.asarray(mesh.vertex_normals)[i]
-        if np.linalg.norm(normal) == 0:
-            continue
+#     # Convert angles to radians
+#     angles_rad = {
+#         'X': np.radians(rotation_angles.get('X', 0)),
+#         'Y': np.radians(rotation_angles.get('Y', 0)),
+#         'Z': np.radians(rotation_angles.get('Z', 0))
+#     }
+
+#     # Apply rotations in specified order
+#     for axis in rotation_order:
+#         if axis == 'X':
+#             R_x = np.array([
+#                 [1, 0, 0],
+#                 [0, np.cos(angles_rad['X']), -np.sin(angles_rad['X'])],
+#                 [0, np.sin(angles_rad['X']), np.cos(angles_rad['X'])]
+#             ])
+#             rotation_matrix = R_x @ rotation_matrix
+#         elif axis == 'Y':
+#             R_y = np.array([
+#                 [np.cos(angles_rad['Y']), 0, np.sin(angles_rad['Y'])],
+#                 [0, 1, 0],
+#                 [-np.sin(angles_rad['Y']), 0, np.cos(angles_rad['Y'])]
+#             ])
+#             rotation_matrix = R_y @ rotation_matrix
+#         elif axis == 'Z':
+#             R_z = np.array([
+#                 [np.cos(angles_rad['Z']), -np.sin(angles_rad['Z']), 0],
+#                 [np.sin(angles_rad['Z']), np.cos(angles_rad['Z']), 0],
+#                 [0, 0, 1]
+#             ])
+#             rotation_matrix = R_z @ rotation_matrix
+    
+#     # Apply rotation to mesh
+#     if not np.allclose(rotation_matrix, np.eye(3)):
+#         mesh.rotate(rotation_matrix, center=(0, 0, 0))
+
+#     # 3. Compute vertex normals
+#     mesh.compute_vertex_normals()
+    
+#     vertices = np.asarray(mesh.vertices)
+#     triangles = np.asarray(mesh.triangles)
+    
+#     # 4. Build KDTree for efficient queries
+#     pcd = o3d.geometry.PointCloud()
+#     pcd.points = o3d.utility.Vector3dVector(vertices)
+#     tree = o3d.geometry.KDTreeFlann(pcd)
+    
+#     # 5. Check each vertex
+#     accessible = np.zeros(len(vertices), dtype=bool)
+#     centers = np.zeros_like(vertices)
+    
+#     for i, vertex in enumerate(vertices):
+#         # Get normal at this vertex
+#         normal = np.asarray(mesh.vertex_normals)[i]
+#         if np.linalg.norm(normal) == 0:
+#             continue
             
-        # Candidate sphere center
-        center = vertex + normal * sphere_radius
-        centers[i] = center
+#         # Candidate sphere center
+#         center = vertex + normal * sphere_radius
+#         centers[i] = center
         
-        # Query nearest neighbors
-        [_, idx, dist] = tree.search_knn_vector_3d(center, 2)
+#         # Query nearest neighbors
+#         [_, idx, dist] = tree.search_knn_vector_3d(center, 2)
         
-        # Check if second nearest is beyond sphere radius
-        if len(dist) > 1 and dist[1] >= sphere_radius * sphere_radius * 0.99:
-            accessible[i] = True
+#         # Check if second nearest is beyond sphere radius
+#         if len(dist) > 1 and dist[1] >= sphere_radius * sphere_radius * 0.99:
+#             accessible[i] = True
     
-    # 6. Convert Open3D mesh to PyVista
-    # Method 1: Using vertices and faces
-    mesh_pv = pv.PolyData()
-    mesh_pv.points = vertices
+#     # 6. Convert Open3D mesh to PyVista
+#     # Method 1: Using vertices and faces
+#     mesh_pv = pv.PolyData()
+#     mesh_pv.points = vertices
     
-    # Open3D triangles are Nx3, PyVista needs Nx4 (with cell size)
-    faces = np.hstack([np.full((len(triangles), 1), 3), triangles])
-    mesh_pv.faces = faces.flatten()
+#     # Open3D triangles are Nx3, PyVista needs Nx4 (with cell size)
+#     faces = np.hstack([np.full((len(triangles), 1), 3), triangles])
+#     mesh_pv.faces = faces.flatten()
     
-    # Add the accessible data
-    mesh_pv['accessible'] = accessible.astype(float)
+#     # Add the accessible data
+#     mesh_pv['accessible'] = accessible.astype(float)
     
-    return mesh_pv, centers
+#     return mesh_pv, centers
 
 # -------------------------- trimesh ------------------------------------
 

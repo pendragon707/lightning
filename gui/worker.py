@@ -13,7 +13,7 @@ import queue
 import pyvista as pv
 import numpy as np
 
-from src import find_accessible_surface, find_accessible_surface_parallel, get_accessible_mesh
+from src import find_accessible_surface, find_accessible_surface_parallel, get_accessible_mesh, calc_mesh
 from src import plot_mesh_with_projections, get_2d_mask, plot_mesh_mask, draw_sphere
 from src import load_step, rotate_step_shape
 from src import AlgorithmFactory
@@ -69,6 +69,7 @@ class WorkerThread(threading.Thread):
         )
 
         accessible_mesh = get_accessible_mesh(result)
+        calc_mesh(result)
         
         # Save result
         save_path = out_path / "accessible_fragment.obj"
@@ -131,6 +132,7 @@ class WorkerThread(threading.Thread):
         }
 
         # Apply rotations in selected order
+
         for axis in self.params['rotation_order']:
             if axis == 'X':
                 mesh = mesh.rotate_x(rotation_angles['X'], inplace=False)
@@ -142,13 +144,19 @@ class WorkerThread(threading.Thread):
                 mesh = mesh.rotate_z(rotation_angles['Z'], inplace=False)
                 # mesh_mask = mesh_mask.rotate_z(rotation_angles['Z'], inplace=False)
         
-        self.progress_callback(f"Загружается модель (*.stp): {self.params['stp']}")
-        shape = load_step(self.params['stp'])
-        # shape = rotate_step_shape(shape, rotation_angles, self.params['rotation_order'])
+        if 'stp' in self.params:
+            self.progress_callback(f"Загружается модель (*.stp): {self.params['stp']}")
+            shape = load_step(self.params['stp'])
+            shape = rotate_step_shape(shape, {'X': 180, 'Y': 0, 'Z': 0}, 'XYZ')
+            # shape = rotate_step_shape(shape, rotation_angles, self.params['rotation_order'])
         
         self.progress_callback("Генерация графиков...")
-        plot_mesh_with_projections(mesh_mask, shape, out_dir=out_path)
-        # plot_mesh_with_projections(mesh_mask, shape, out_dir=out_path, shape_scale=0.1)
+        # plot_mesh_with_projections(mesh_mask, shape, out_dir=out_path)
+        if 'stp' in self.params:
+            plot_mesh_with_projections(mesh_mask, shape, out_dir=out_path, shape_scale=0.1)
+        else:
+            plot_mesh_with_projections(mesh_mask, out_dir=out_path, shape_scale=0.1)
+
         plot_mesh_mask(mesh, mesh_mask, out_dir=out_path)
         get_2d_mask(mesh_mask, out_dir=out_path)
         
